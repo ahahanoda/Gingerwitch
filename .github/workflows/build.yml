@@ -14,6 +14,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: ルートのzipを解凍
+        run: |
+          set -e
+          shopt -s nullglob nocaseglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -ne 1 ]; then
+            echo "::error::リポジトリ直下のzipは1個にしてください (現在 ${#zips[@]} 個: ${zips[*]})"
+            exit 1
+          fi
+          tmp=$(mktemp -d)
+          unzip -q "${zips[0]}" -d "$tmp"
+          # zip内のどの階層にあっても AndroidManifest.xml の場所をプロジェクトとみなす
+          manifest=$(find "$tmp" -name AndroidManifest.xml -not -path '*/__MACOSX/*' | head -n 1)
+          if [ -z "$manifest" ]; then
+            echo "::error::${zips[0]} の中に AndroidManifest.xml がありません"
+            exit 1
+          fi
+          project=$(dirname "$manifest")
+          # 以前アップロードした古いファイルが混ざらないよう、zipの中身に置き換える
+          rm -rf src res AndroidManifest.xml
+          cp -r "$project/AndroidManifest.xml" "$project/src" "$project/res" .
+          echo "解凍元: ${zips[0]}"
+          find AndroidManifest.xml src res -type f
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
