@@ -1,0 +1,105 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      SDK: ${{ github.workspace }}/../android-sdk
+      BC_TAG: r1rv56   # Bouncy Castle 1.56
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Android SDK (platform 10 / build-tools 28.0.3)
+        run: |
+          set -e
+          mkdir -p "$SDK/cmdline-tools"
+          # 6858069 は JDK 8 で動くコマンドラインツール(新しい版は JDK 17 が必要)
+          curl -fsSL --retry 3 -o /tmp/cmdline.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-6858069_latest.zip
+          unzip -q /tmp/cmdline.zip -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-10" "build-tools;28.0.3"
+
+      - name: Bouncy Castle (パッケージ名を変更)
+        run: |
+          set -e
+          # Android 2.3は古い org.bouncycastle.* をOSに内蔵しており、同名のまま
+          # 同梱するとOS側が優先されて実行時に壊れる。ソースから改名してビルドする。
+          git clone --depth 1 --branch "$BC_TAG" https://github.com/bcgit/bc-java /tmp/bc-java
+          mkdir -p bc/jp/example
+          cp -r /tmp/bc-java/core/src/main/java/org/bouncycastle bc/jp/example/bc
+          find bc -name '*.java' -print0 | xargs -0 sed -i 's/org\.bouncycastle/jp.example.bc/g'
+
+      - name: Root certificates
+        run: |
+          set -e
+          mkdir -p res/raw
+          curl -fsSL --retry 3 -o res/raw/cacert.pem https://curl.se/ca/cacert.pem
+          grep -q "BEGIN CERTIFICATE" res/raw/cacert.pem
+
+      - name: Build APK
+        run: |
+          set -e
+          BT="$SDK/build-tools/28.0.3"
+          JAR="$SDK/platforms/android-10/android.jar"
+          mkdir -p build/gen build/classes build/src
+
+          # R.java
+          "$BT/aapt" package -f -m -J build/gen -M AndroidManifest.xml -S res -I "$JAR"
+
+          # アプリ側の import も改名後のパッケージに合わせる
+          cp -r src/. build/src/
+          find build/src -name '*.java' -print0 | xargs -0 sed -i 's/org\.bouncycastle/jp.example.bc/g'
+
+          # -sourcepath により Bouncy Castle は参照されるクラスだけがコンパイルされる
+          javac -encoding utf-8 -source 1.6 -target 1.6 -nowarn \
+            -bootclasspath "$JAR" -sourcepath bc:build/gen \
+            -d build/classes \
+            $(find build/src build/gen -name '*.java')
+
+          "$BT/dx" --dex --output=build/classes.dex build/classes
+
+          "$BT/aapt" package -f -M AndroidManifest.xml -S res -I "$JAR" \
+            -F build/unaligned.apk
+          (cd build && "$BT/aapt" add unaligned.apk classes.dex)
+          "$BT/zipalign" -f 4 build/unaligned.apk build/aligned.apk
+
+      # 毎回同じ鍵で署名できるようにする(上書きインストールのため)
+      - name: Restore debug key
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: debug-keystore-v1
+
+      - name: Sign
+        run: |
+          set -e
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -alias androiddebugkey \
+              -storepass android -keypass android -keyalg RSA -keysize 2048 \
+              -sigalg SHA1withRSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          BT="$SDK/build-tools/28.0.3"
+          "$BT/apksigner" sign --min-sdk-version 10 \
+            --ks debug.keystore --ks-key-alias androiddebugkey \
+            --ks-pass pass:android --key-pass pass:android \
+            --out twitch-android23.apk build/aligned.apk
+          "$BT/apksigner" verify --min-sdk-version 10 twitch-android23.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twitch-android23
+          path: twitch-android23.apk
+          if-no-files-found: error
