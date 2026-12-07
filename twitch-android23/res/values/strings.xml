@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Twitch23</string>
+    <string name="hint_login">配信者ID（ログイン名）</string>
+    <string name="audio_only">音声のみ</string>
+    <string name="play">再生</string>
+    <string name="stop">停止</string>
+    <string name="external">外部プレイヤー</string>
+</resources>
